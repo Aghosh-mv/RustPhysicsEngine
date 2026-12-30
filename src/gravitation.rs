@@ -105,6 +105,58 @@ pub fn specific_orbital_energy(central_mass: f64, semi_major_axis: f64) -> f64 {
     -constants::G * central_mass / (2.0 * semi_major_axis)
 }
 
+/// Hohmann transfer between two circular orbits.
+///
+/// Returns the delta-v for the first burn (raise apoapsis), the second burn
+/// (circularize at apoapsis), the total delta-v, and the time of flight.
+///
+/// All radii are measured from the center of the central body.
+pub fn hohmann_transfer(
+    central_mass: f64,
+    radius_initial: f64,
+    radius_final: f64,
+) -> HohmannTransfer {
+    assert!(central_mass > 0.0, "central_mass must be positive");
+    assert!(radius_initial > 0.0, "radius_initial must be positive");
+    assert!(radius_final > 0.0, "radius_final must be positive");
+
+    let mu = constants::G * central_mass;
+    let a_transfer = 0.5 * (radius_initial + radius_final);
+
+    let v_circ_initial = (mu / radius_initial).sqrt();
+    let v_circ_final = (mu / radius_final).sqrt();
+    let v_transfer_peri = (mu * (2.0 / radius_initial - 1.0 / a_transfer)).sqrt();
+    let v_transfer_apo = (mu * (2.0 / radius_final - 1.0 / a_transfer)).sqrt();
+
+    let dv1 = (v_transfer_peri - v_circ_initial).abs();
+    let dv2 = (v_circ_final - v_transfer_apo).abs();
+    let dv_total = dv1 + dv2;
+    let time_of_flight = std::f64::consts::PI * (a_transfer.powi(3) / mu).sqrt();
+
+    HohmannTransfer {
+        dv_first_burn: dv1,
+        dv_second_burn: dv2,
+        dv_total,
+        time_of_flight,
+        transfer_semi_major_axis: a_transfer,
+    }
+}
+
+/// Results of a Hohmann transfer calculation.
+#[derive(Debug, Clone, Copy)]
+pub struct HohmannTransfer {
+    /// Delta-v of the first burn (at periapsis of transfer orbit).
+    pub dv_first_burn: f64,
+    /// Delta-v of the second burn (at apoapsis of transfer orbit).
+    pub dv_second_burn: f64,
+    /// Total delta-v (sum of both burns).
+    pub dv_total: f64,
+    /// Time of flight (half the period of the transfer ellipse).
+    pub time_of_flight: f64,
+    /// Semi-major axis of the transfer ellipse.
+    pub transfer_semi_major_axis: f64,
+}
+
 /// Hill sphere radius: r_H ≈ a * (m / (3M))^(1/3)
 pub fn hill_sphere_radius(semi_major_axis: f64, orbiting_mass: f64, central_mass: f64) -> f64 {
     assert!(central_mass > 0.0, "central_mass must be positive");
@@ -232,5 +284,26 @@ mod tests {
         // For circular orbit at ISS altitude: v = √(GM/r) ≈ 7672 m/s
         let v = vis_viva(5.97e24, 6.771e6, 6.771e6);
         assert!(approx_rel(v, 7672.0, 0.01));
+    }
+
+    #[test]
+    fn test_hohmann_leo_to_geo() {
+        // LEO (r=6678 km) to GEO (r=42164 km) around Earth
+        // Known: total Δv ≈ 3.9 km/s, TOF ≈ 5.3 hours
+        let t = hohmann_transfer(5.97e24, 6.678e6, 4.2164e7);
+        assert!(approx_rel(t.dv_total, 3900.0, 0.10));
+        assert!(approx_rel(t.time_of_flight, 19000.0, 0.10));
+        assert!(t.dv_first_burn > 0.0);
+        assert!(t.dv_second_burn > 0.0);
+        assert!(approx_rel(t.dv_total, t.dv_first_burn + t.dv_second_burn, 1e-9));
+    }
+
+    #[test]
+    fn test_hohmann_roundtrip_symmetric() {
+        // Transfer between same radii → zero Δv
+        let t = hohmann_transfer(5.97e24, 7.0e6, 7.0e6);
+        assert!(t.dv_total.abs() < 1e-6);
+        assert!(t.dv_first_burn.abs() < 1e-6);
+        assert!(t.dv_second_burn.abs() < 1e-6);
     }
 }
