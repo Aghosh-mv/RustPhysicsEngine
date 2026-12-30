@@ -229,6 +229,22 @@ pub fn friction_force(coefficient: f64, normal_force: f64) -> f64 {
     coefficient * normal_force
 }
 
+/// Banked turn: ideal speed on a frictionless banked curve.
+/// v = sqrt(r * g * tan(θ)), where θ is the bank angle from horizontal.
+pub fn banked_turn_speed(radius: f64, bank_angle_rad: f64, g: f64) -> f64 {
+    assert!(radius > 0.0, "radius must be positive");
+    assert!(g > 0.0, "gravitational acceleration must be positive");
+    (radius * g * bank_angle_rad.tan()).sqrt()
+}
+
+/// Required bank angle for a given speed and radius: θ = atan(v^2 / (r * g)).
+pub fn banked_turn_angle(speed: f64, radius: f64, g: f64) -> f64 {
+    assert!(radius > 0.0, "radius must be positive");
+    assert!(g > 0.0, "gravitational acceleration must be positive");
+    assert!(speed >= 0.0, "speed must be non-negative");
+    (speed * speed / (radius * g)).atan()
+}
+
 // ── Simple Harmonic Motion ──
 
 /// Period of a mass-spring system: T = 2π * sqrt(m / k)
@@ -749,6 +765,25 @@ mod tests {
     fn test_friction_force() {
         // μ=0.3, N=100 → f=30
         assert!(approx(friction_force(0.3, 100.0), 30.0));
+    }
+
+    // ── Banked Turn ──
+
+    #[test]
+    fn test_banked_turn_speed() {
+        // r=100, θ=30°, g=9.81 → v = √(100*9.81*tan(30°)) ≈ 23.7988
+        let v = banked_turn_speed(100.0, std::f64::consts::FRAC_PI_6, 9.81);
+        assert!(approx(v, 23.798752));
+    }
+
+    #[test]
+    fn test_banked_turn_angle() {
+        // v=25, r=100, g=9.81 → θ = atan(625/(100*9.81)) ≈ 0.567257 rad
+        let theta = banked_turn_angle(25.0, 100.0, 9.81);
+        assert!(approx(theta, 0.567257));
+        // Round-trip: speed from this angle returns ~25 m/s
+        let v = banked_turn_speed(100.0, theta, 9.81);
+        assert!(approx(v, 25.0));
     }
 
     // ── SHM ──
