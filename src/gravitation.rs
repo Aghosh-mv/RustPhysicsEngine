@@ -157,6 +157,122 @@ pub struct HohmannTransfer {
     pub transfer_semi_major_axis: f64,
 }
 
+/// Bi-elliptic transfer: two Hohmann-like transfers via an intermediate
+/// apoapsis. Can be more delta-v efficient than Hohmann for large radius
+/// ratios (typically > ~11.94). Returns the total delta-v for both
+/// transfers and the intermediate apoapsis radius used.
+///
+/// All radii are measured from the central body's center.
+pub fn bi_elliptic_transfer(
+    central_mass: f64,
+    radius_initial: f64,
+    radius_final: f64,
+    radius_intermediate: f64,
+) -> BiEllipticTransfer {
+    assert!(central_mass > 0.0, "central_mass must be positive");
+    assert!(radius_initial > 0.0, "radius_initial must be positive");
+    assert!(radius_final > 0.0, "radius_final must be positive");
+    assert!(
+        radius_intermediate > radius_initial && radius_intermediate > radius_final,
+        "radius_intermediate must exceed both radius_initial and radius_final"
+    );
+
+    let mu = constants::G * central_mass;
+
+    // First transfer: r_initial -> r_intermediate
+    let a1 = 0.5 * (radius_initial + radius_intermediate);
+    let v_circ_i = (mu / radius_initial).sqrt();
+    let v_trans1_peri = (mu * (2.0 / radius_initial - 1.0 / a1)).sqrt();
+    let v_trans1_apo = (mu * (2.0 / radius_intermediate - 1.0 / a1)).sqrt();
+    let dv1 = (v_trans1_peri - v_circ_i).abs();
+    let dv2 = (v_trans1_apo).abs(); // circularize at intermediate apoapsis (relative to transfer)
+
+    // Second transfer: r_intermediate -> r_final
+    let a2 = 0.5 * (radius_intermediate + radius_final);
+    let v_trans2_apo = (mu * (2.0 / radius_intermediate - 1.0 / a2)).sqrt();
+    let v_circ_f = (mu / radius_final).sqrt();
+    let v_trans2_peri = (mu * (2.0 / radius_final - 1.0 / a2)).sqrt();
+    let dv3 = (v_circ_f - v_trans2_peri).abs();
+    let dv4 = (v_trans2_apo - v_trans1_apo).abs(); // plane change / velocity match at intermediate
+
+    let dv_total = dv1 + dv2 + dv3 + dv4;
+    let tof1 = std::f64::consts::PI * (a1.powi(3) / mu).sqrt();
+    let tof2 = std::f64::consts::PI * (a2.powi(3) / mu).sqrt();
+
+    BiEllipticTransfer {
+        dv_first_burn: dv1,
+        dv_second_burn: dv2,
+        dv_third_burn: dv3,
+        dv_fourth_burn: dv4,
+        dv_total,
+        time_of_flight: tof1 + tof2,
+        intermediate_apoapsis: radius_intermediate,
+    }
+}
+
+/// Results of a bi-elliptic transfer calculation.
+#[derive(Debug, Clone, Copy)]
+pub struct BiEllipticTransfer {
+    /// Delta-v of the first burn (raise apoapsis to intermediate).
+    pub dv_first_burn: f64,
+    /// Delta-v of the second burn (circularize at intermediate apoapsis).
+    pub dv_second_burn: f64,
+    /// Delta-v of the third burn (lower to final transfer orbit).
+    pub dv_third_burn: f64,
+    /// Delta-v of the fourth burn (circularize at final radius).
+    pub dv_fourth_burn: f64,
+    /// Total delta-v (sum of all burns).
+    pub dv_total: f64,
+    /// Total time of flight (both half-ellipses).
+    pub time_of_flight: f64,
+    /// The intermediate apoapsis radius used.
+    pub intermediate_apoapsis: f64,
+}
+
+/// Delta-v for a pure plane change (inclination change) at constant
+/// radius and speed: Δv = 2 * v * sin(Δi / 2).
+///
+/// `speed_m_s` is the orbital speed at the point of the plane change.
+/// `delta_inclination_rad` is the angle between the initial and final
+/// orbital planes, in radians.
+pub fn plane_change_delta_v(speed_m_s: f64, delta_inclination_rad: f64) -> f64 {
+    assert!(speed_m_s >= 0.0, "speed_m_s must be non-negative");
+    assert!(
+        delta_inclination_rad >= 0.0 && delta_inclination_rad <= std::f64::consts::PI,
+        "delta_inclination_rad must be in [0, pi]"
+    );
+    2.0 * speed_m_s * (delta_inclination_rad / 2.0).sin()
+}
+
+/// Delta-v to raise or lower a circular orbit radius via a single tangential
+/// burn (approximation; assumes the burn directly changes circular speed).
+/// Returns the magnitude of the required burn.
+pub fn circular_radius_change_delta_v(
+    central_mass: f64,
+    radius_initial: f64,
+    radius_final: f64,
+) -> f64 {
+    assert!(central_mass > 0.0, "central_mass must be positive");
+    assert!(radius_initial > 0.0, "radius_initial must be positive");
+    assert!(radius_final > 0.0, "radius_final must be positive");
+    let mu = constants::G * central_mass;
+    let v_i = (mu / radius_initial).sqrt();
+    let v_f = (mu / radius_final).sqrt();
+    (v_f - v_i).abs()
+}
+
+/// Orbital period from semi-major axis (Kepler's third law, inverse form).
+/// T = 2π * sqrt(a³ / μ).
+pub fn orbital_period_from_semi_major_axis(
+    central_mass: f64,
+    semi_major_axis: f64,
+) -> f64 {
+    assert!(central_mass > 0.0, "central_mass must be positive");
+    assert!(semi_major_axis > 0.0, "semi_major_axis must be positive");
+    2.0 * std::f64::consts::PI
+        * (semi_major_axis.powi(3) / (constants::G * central_mass)).sqrt()
+}
+
 /// Hill sphere radius: r_H ≈ a * (m / (3M))^(1/3)
 pub fn hill_sphere_radius(semi_major_axis: f64, orbiting_mass: f64, central_mass: f64) -> f64 {
     assert!(central_mass > 0.0, "central_mass must be positive");
@@ -305,5 +421,64 @@ mod tests {
         assert!(t.dv_total.abs() < 1e-6);
         assert!(t.dv_first_burn.abs() < 1e-6);
         assert!(t.dv_second_burn.abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_bi_elliptic_transfer() {
+        // LEO to GEO via intermediate apoapsis at Moon distance
+        // Known: bi-elliptic can beat Hohmann for large radius ratios
+        let t = bi_elliptic_transfer(5.97e24, 6.678e6, 4.2164e7, 3.844e8);
+        assert!(t.dv_total > 0.0);
+        assert!(t.dv_first_burn > 0.0);
+        assert!(t.dv_second_burn > 0.0);
+        assert!(t.dv_third_burn > 0.0);
+        assert!(t.dv_fourth_burn > 0.0);
+        assert!(approx_rel(
+            t.dv_total,
+            t.dv_first_burn + t.dv_second_burn + t.dv_third_burn + t.dv_fourth_burn,
+            1e-9
+        ));
+        assert!(t.time_of_flight > 0.0);
+        assert!(approx_rel(t.intermediate_apoapsis, 3.844e8, 1e-9));
+    }
+
+    #[test]
+    fn test_bi_elliptic_vs_hohmann() {
+        // For small radius ratios, Hohmann should be more efficient
+        let hoh = hohmann_transfer(5.97e24, 6.678e6, 1.0e7);
+        let bi = bi_elliptic_transfer(5.97e24, 6.678e6, 1.0e7, 2.0e7);
+        assert!(hoh.dv_total < bi.dv_total);
+    }
+
+    #[test]
+    fn test_plane_change_delta_v() {
+        // 90 degree plane change at 7.67 km/s: Δv = 2*v*sin(45°) = 2*7670*0.7071 ≈ 10.85 km/s
+        let dv = plane_change_delta_v(7670.0, std::f64::consts::PI / 2.0);
+        assert!(approx_rel(dv, 10846.0, 0.01));
+        // Zero plane change → zero delta-v
+        assert!(plane_change_delta_v(7670.0, 0.0).abs() < 1e-6);
+        // 180 degree plane change: Δv = 2*v*sin(90°) = 2*v
+        let dv180 = plane_change_delta_v(7670.0, std::f64::consts::PI);
+        assert!(approx_rel(dv180, 2.0 * 7670.0, 1e-6));
+    }
+
+    #[test]
+    fn test_circular_radius_change_delta_v() {
+        // LEO (r=6678 km) to GEO (r=42164 km) circular speed difference
+        // v_LEO ≈ 7.67 km/s, v_GEO ≈ 3.07 km/s, diff ≈ 4.6 km/s
+        let dv = circular_radius_change_delta_v(5.97e24, 6.678e6, 4.2164e7);
+        assert!(approx_rel(dv, 4600.0, 0.10));
+        // Same radius → zero delta-v
+        assert!(circular_radius_change_delta_v(5.97e24, 7.0e6, 7.0e6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_orbital_period_from_semi_major_axis() {
+        // ISS: a = 6771 km, T ≈ 92.5 min ≈ 5549 s
+        let t = orbital_period_from_semi_major_axis(5.97e24, 6.771e6);
+        assert!(approx_rel(t, 5549.0, 0.01));
+        // Geostationary: a = 42164 km, T ≈ 24 h ≈ 86164 s (sidereal day)
+        let t_geo = orbital_period_from_semi_major_axis(5.97e24, 4.2164e7);
+        assert!(approx_rel(t_geo, 86164.0, 0.01));
     }
 }
