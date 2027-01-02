@@ -481,5 +481,40 @@ mod tests {
         let t_geo = orbital_period_from_semi_major_axis(5.97e24, 4.2164e7);
         assert!(approx_rel(t_geo, 86164.0, 0.01));
     }
+
+    #[test]
+    fn test_gravity_assist_turn_angle() {
+        // Jupiter flyby: v_inf = 10 km/s, periapsis = 1.5 RJ, mu = 1.267e17
+        let v_inf = 10000.0;
+        let rp = 1.5 * 71492000.0; // 1.5 Jupiter radii
+        let mu = 1.267e17;
+        let delta = gravity_assist_turn_angle(v_inf, rp, mu);
+        assert!(delta > 1.0 && delta < 3.0);
+    }
+
+    #[test]
+    fn test_gravity_assist_velocity_change() {
+        let v_inf = 10000.0;
+        let delta = 1.0;
+        let dv_max = gravity_assist_max_velocity_change(v_inf, delta);
+        let expected = 2.0 * v_inf * (delta / 2.0).sin();
+        assert!(approx_rel(dv_max, expected, 1e-9));
+    }
+}
+
+/// Gravity assist turn angle: delta = 2 * asin(1 / (1 + rp * v_inf^2 / mu)).
+pub fn gravity_assist_turn_angle(v_inf: f64, rp: f64, mu: f64) -> f64 {
+    assert!(v_inf > 0.0, "v_inf must be positive");
+    assert!(rp > 0.0, "rp must be positive");
+    assert!(mu > 0.0, "mu must be positive");
+    let arg = 1.0 / (1.0 + rp * v_inf * v_inf / mu);
+    2.0 * arg.asin()
+}
+
+/// Maximum velocity change from a gravity assist: dv_max = 2 * v_inf * sin(delta / 2).
+pub fn gravity_assist_max_velocity_change(v_inf: f64, delta_rad: f64) -> f64 {
+    assert!(v_inf >= 0.0, "v_inf must be non-negative");
+    assert!(delta_rad >= 0.0 && delta_rad <= std::f64::consts::PI, "delta must be in [0, pi]");
+    2.0 * v_inf * (delta_rad / 2.0).sin()
 }
 
